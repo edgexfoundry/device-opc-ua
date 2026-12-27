@@ -14,6 +14,7 @@ import (
 
 	sdkModel "github.com/edgexfoundry/device-sdk-go/v4/pkg/models"
 	"github.com/edgexfoundry/go-mod-core-contracts/v4/common"
+	"github.com/gopcua/opcua/ua"
 	"github.com/spf13/cast"
 )
 
@@ -22,7 +23,17 @@ func newResult(req sdkModel.CommandRequest, reading interface{}) (*sdkModel.Comm
 	var err error
 	castError := "fail to parse %v reading, %v"
 
-	if !checkValueInRange(req.Type, reading) {
+	if isArrayValueType(req.Type) {
+		// gopcua represents an OPC UA Byte array as ua.ByteArray, a named
+		// slice type. The EdgeX SDK expects []uint8 for Uint8Array.
+		if bytes, ok := reading.(ua.ByteArray); ok && req.Type == common.ValueTypeUint8Array {
+			reading = []uint8(bytes)
+		}
+		if reading == nil || !checkArrayFloatRange(reading) {
+			err = fmt.Errorf("parse reading fail. Reading %v is out of the value type(%v)'s range", reading, req.Type)
+			return result, err
+		}
+	} else if !checkValueInRange(req.Type, reading) {
 		err = fmt.Errorf("parse reading fail. Reading %v is out of the value type(%v)'s range", reading, req.Type)
 		return result, err
 	}
@@ -30,6 +41,13 @@ func newResult(req sdkModel.CommandRequest, reading interface{}) (*sdkModel.Comm
 	var val interface{}
 
 	switch req.Type {
+	case common.ValueTypeBoolArray, common.ValueTypeStringArray,
+		common.ValueTypeUint8Array, common.ValueTypeUint16Array, common.ValueTypeUint32Array, common.ValueTypeUint64Array,
+		common.ValueTypeInt8Array, common.ValueTypeInt16Array, common.ValueTypeInt32Array, common.ValueTypeInt64Array,
+		common.ValueTypeFloat32Array, common.ValueTypeFloat64Array:
+		// Preserve the native slice type. NewCommandValue validates it against
+		// the requested EdgeX type, including for empty slices.
+		val = reading
 	case common.ValueTypeBool:
 		val, err = cast.ToBoolE(reading)
 		if err != nil {
@@ -102,6 +120,36 @@ func newResult(req sdkModel.CommandRequest, reading interface{}) (*sdkModel.Comm
 	result.Origin = time.Now().UnixNano()
 
 	return result, err
+}
+
+func isArrayValueType(valueType string) bool {
+	switch valueType {
+	case common.ValueTypeBoolArray, common.ValueTypeStringArray,
+		common.ValueTypeUint8Array, common.ValueTypeUint16Array, common.ValueTypeUint32Array, common.ValueTypeUint64Array,
+		common.ValueTypeInt8Array, common.ValueTypeInt16Array, common.ValueTypeInt32Array, common.ValueTypeInt64Array,
+		common.ValueTypeFloat32Array, common.ValueTypeFloat64Array:
+		return true
+	}
+	return false
+}
+
+// Match the scalar float range checks before passing arrays to the SDK.
+func checkArrayFloatRange(reading interface{}) bool {
+	switch values := reading.(type) {
+	case []float32:
+		for _, value := range values {
+			if !checkFloatValueRange(common.ValueTypeFloat32, float64(value)) {
+				return false
+			}
+		}
+	case []float64:
+		for _, value := range values {
+			if !checkFloatValueRange(common.ValueTypeFloat64, value) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // checkValueInRange checks value range is valid
